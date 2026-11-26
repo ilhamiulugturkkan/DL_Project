@@ -1,5 +1,7 @@
 # the dataset (3.3 GB) and the packed arrays built from it (6.6 GB for train)
 /cars_train
+/cars_train_test
+/cars_train_val
 /cars_val
 /cars_test
 /packed
