@@ -94,7 +94,7 @@ The packer is stricter than the loader: for every car it requires the two name l
 | Written under a **`.tmp` name and renamed at the end, manifest last** | a crash cannot leave a half-filled file that looks complete; a manifest next to the arrays means the run finished |
 | **Fail loudly**: names match, same view count in every car, every png is RGBA 128 x 128 with alpha 255, radius 1.3 within 1e-5, directions of length 1 within 1e-6; any failure stops the run and names the car | surprises should stop the run, not become silent training noise |
 | View count is **detected** and must be the same for the whole split (`--views N` additionally pins it) | nothing hard-codes 250, but a ragged val or test split stops the run |
-| The split is an argument (`--split train/val/test`), `--limit N` runs the first N cars | one script for all splits, and quick trial runs |
+| The split is an argument (`--split train/train_val/train_test/val/test`), `--limit N` runs the first N cars | one script for all splits, and quick trial runs |
 
 ## 8. How the packed data is loaded (`PackedDataset`)
 
@@ -121,14 +121,14 @@ the code they check:
 Tests use **a sample of cars**, not the whole dataset, except `tests/test_data.py`, which is the one deliberate full scan of
 the raw poses.
 
-## 10. Validation and test: the splits, and fixed pairs
+## 10. The `train_val` and `train_test` splits, and fixed pairs
 
-What the two new splits turned out to be (measured on the packed arrays):
+Two extra folders arrived next to `cars_train`: `cars_train_val` and `cars_train_test`. They are **other views of the train cars**, not the real validation and test sets. The real `cars_val` and `cars_test` (different cars) are still to come, so the names `val` and `test` are kept free for them and these two are packed as **`train_val`** and **`train_test`**. What they turned out to be (measured on the packed arrays):
 
-- `cars_train_val` and `cars_train_test` hold **the same 2,151 cars as `cars_train`**, so the split is by view, not by car. Val has **10 views per car**, test has **251**. Their camera directions match none of train's for the same car (nearest is 0.005 away), so they are new views, but of cars the model has trained on. Results on them measure novel *views*, not novel *cars*; do not describe them as generalisation to unseen objects.
-- **Camera layouts differ by split** (measured): test uses one layout of 251 directions for every car, so view `k` is the same camera in every car and a protocol such as "source view 0, target every other view" is well defined. Val draws different views for each car. Train has 2 layouts shared by 1,246 and 904 cars.
+- They hold **the same 2,151 cars as `cars_train`** (2,150 after the exclusion), so the split is by view, not by car. `train_val` has **10 views per car**, `train_test` has **251**. Their camera directions match none of train's for the same car (nearest is 0.005 away), so they are new views, but of cars the model has trained on. Results on them measure novel *views*, not novel *cars*; do not describe them as generalisation to unseen objects.
+- **Camera layouts differ by split** (measured): `train_test` uses one layout of 251 directions for every car, so view `k` is the same camera in every car and a protocol such as "source view 0, target every other view" is well defined. `train_val` draws different views for each car. Train has 2 layouts shared by 1,246 and 904 cars.
 - The same broken car is in both and is excluded by the same list. Both packed to 2,150 cars.
-- The folders are not named `cars_<split>`, which is what the packer reads, so `cars_val` and `cars_test` are symlinks to them (git-ignored). Nothing was renamed or copied.
+- The packer reads `cars_<split>/` and writes `<split>_*`, so `--split train_val` and `--split train_test` read these folders as they are. No symlinks, nothing renamed or copied, and nothing to collide with the real `cars_val` and `cars_test` later.
 
 Evaluation needs the same pairs every run, or two runs (or two models) are compared on different questions. So:
 
@@ -140,13 +140,23 @@ Evaluation needs the same pairs every run, or two runs (or two models) are compa
 | Pairs are distinct ordered pairs of two different views; asking for more than exist fails | no repeated question counts twice |
 | The item stays `(src_img, tgt_img, d_pose, obj_id)`, source first | the same code consumes train, val and test items |
 
-The default for how many pairs to use is **not decided here**: val has 90 ordered pairs per car and test 62,750, so `N` is
+The default for how many pairs to use is **not decided here**: `train_val` has 90 ordered pairs per car and `train_test` 62,750, so `N` is
 the caller's choice (for example 1 pair per car for a quick validation loss, more for the final test numbers).
+
+## 11. The real `val` and `test` (unseen cars), and the 512 px test images
+
+`cars_val` (352 cars) and `cars_test` (704 cars) arrived after the two extra-view folders. Checked on the folder listings and again on the manifests:
+
+- **No car is in more than one split.** train, `train_val`, `train_test`, val and test have 0 car IDs in common across every pair, except that `train`, `train_val` and `train_test` are the same 2,151 cars by design. So val and test are evaluation on **unseen cars**.
+- Neither has the broken car, so both keep all their cars (352 and 704). Both have 251 views per car, one camera layout shared by all cars, and directions a median 4.6 degrees from the nearest train direction.
+- **`cars_test` images are 512 x 512, every other split is 128 x 128.** The packer refused them (size check), as designed. The decision: `--src-size 512` is an explicit opt-in, and the size is checked for the whole split (a single png of another size still stops the run). The reduction is the same operation as before at a different factor, an **8 x 8 box average** of the 0-255 values, rounded half up in integers, straight to 64 x 64. The manifest records `source_size` and the `resize` text. The reference loader `DLDataset` now uses a kernel of `size / 64`, so it works for both sizes.
+- **Train output is unchanged by this** (the first 6 train cars repacked byte-identical).
+- **Risk, not measured:** train, val and the rest were reduced from 128 px renders (we do not know how those were made from the 512 px originals), the test images from 512 px directly. A difference in sharpness between test and the other splits is possible. It could only be measured by comparing the same car at both sizes, and no car exists at both sizes here.
 
 ## What is still open
 
 - **How many fixed pairs, and which test protocol.** `pairs_per_car` is there (decision 10), but the number of pairs per car, and whether the test should instead be one fixed source view against every other view, is a choice for the evaluation code, not made here.
-- **The val and test cars are the train cars.** See decision 10; unseen-car evaluation would need a different split.
+- **Possible sharpness difference between test (512 px source) and the other splits (128 px source).** See decision 11; not measured.
 - **The cost against the training step is unknown.** `tools/time_save_test.py --step-time <seconds>` prints whether the loader delivers a batch faster than the step consumes it. At 4 workers the new loader needs 3.6 ms per batch of 32 and the old one 10.5 ms, so the loader is the bottleneck only if a step takes less than that.
 - **Cold or shared file systems are not measured.** The timings are on a local SSD with the files already cached; the old loader should lose more on a cold network file system.
 - **Camera layout is shared between cars (measured on the packed directions).** Train has only **2 distinct layouts**: 1,246 cars use one and 904 the other, identical view for view. Test has **one layout** (the same 251 directions for all 2,150 cars). Val has a different set of 10 for every car. So in train the 250 cameras repeat across cars, and in test "view k" is the same camera for every car.

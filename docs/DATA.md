@@ -6,9 +6,9 @@ Formats and exact processing. For why things were chosen see [DECISIONS.md](DECI
 ## Raw split (input)
 
 ```
-cars_train/                       one folder per car (cars_val/, cars_test/ the same)
+cars_train/                       one folder per car (cars_train_val/, cars_train_test/, cars_val/, cars_test/ the same)
   <object_id>/
-    rgb/<view>.png                128 x 128 RGBA, e.g. 000000.png ... 000249.png
+    rgb/<view>.png                128 x 128 RGBA, e.g. 000000.png ... 000249.png  (cars_test: 512 x 512, see --src-size)
     pose/<view>.txt               one line, 16 numbers: a 4 x 4 camera-to-world matrix, row-major
     intrinsics/<view>.txt         not used
     intrinsics.txt                not used
@@ -37,8 +37,8 @@ packed/
   train_manifest.json     what is in the two arrays, and how they were made
 ```
 
-(`val_*` and `test_*` the same way: val is 2,150 cars x 10 views, 264 MB of images; test is 2,150 cars x 251 views, 6.6 GB.
-They hold the same cars as train, with different views; see [DECISIONS.md, section 10](DECISIONS.md#10-validation-and-test-the-splits-and-fixed-pairs).)
+(`train_val_*` and `train_test_*` the same way: `train_val` is 2,150 cars x 10 views, 264 MB of images; `train_test` is 2,150 cars x 251 views, 6.6 GB.
+They hold the same cars as train, with different views, and are not the real `val` and `test` (those will be `val_*` and `test_*`); see [DECISIONS.md, section 10](DECISIONS.md#10-validation-and-test-the-splits-and-fixed-pairs).)
 Slot `[o, v]` is car `object_ids[o]`, view `view_names[v]`, in both arrays. Cars are in
 sorted folder-name order and views in sorted file-name order. For the train split: 2,150 cars x 250 views, 6.6 GB of images.
 
@@ -71,7 +71,7 @@ or, as the training code should, through `PackedDataset` (see below).
 ## What is done to each view
 
 1. **Composite** the RGBA png onto white (255, 255, 255).
-2. **Reduce 128 to 64**: average each 2 x 2 block of the 0-255 values, as an integer sum, and round half up to `uint8` (`(sum + 2) >> 2`).
+2. **Reduce to 64**: average each block of the 0-255 values, as an integer sum, and round half up to `uint8`: 2 x 2 blocks for 128 px sources (`(sum + 2) >> 2`), 8 x 8 blocks for the 512 px `cars_test` (`(sum + 32) // 64`).
 3. **Direction** = `pose[:3, 3] / |pose[:3, 3]|`, stored as `float32`.
 
 At load time the image becomes `[3, 64, 64]` float32 with `x / 127.5 - 1`.
@@ -106,10 +106,10 @@ float32 images in `[-1, 1]`, `d_pose` = source direction then target direction, 
 Both keep a `views` list per car and draw a pair with `random.sample(views, 2)`, so the same `random.seed` gives the same
 pair in both (up to the 8-bit rounding of the images).
 
-### Fixed pairs for validation and test
+### Fixed pairs for evaluation
 
 ```python
-ds = PackedDataset("packed", split="val", pairs_per_car=1, seed=0)      # len(ds) = cars x 1
+ds = PackedDataset("packed", split="train_val", pairs_per_car=1, seed=0)      # len(ds) = cars x 1
 loader = DataLoader(ds, batch_size=32, shuffle=False, num_workers=4)    # the same pairs, in the same order, every run
 ```
 
@@ -125,19 +125,21 @@ list `(car index, source view name, target view name)`; the item is the same fou
 
 ```bash
 python pack_dataset.py --split train                          # cars_train/ -> packed/train_*
-python pack_dataset.py --split val --out /scratch/packed --workers 16
-python pack_dataset.py --split test                           # 6.6 GB of images, about 1.5 minutes on 10 cores
+python pack_dataset.py --split train_val --out /scratch/packed --workers 16
+python pack_dataset.py --split test --src-size 512              # cars_test/ is 512 px; 3.5 minutes
+python pack_dataset.py --split train_test                     # cars_train_test/, 6.6 GB of images, about 1.5 minutes on 10 cores
 python pack_dataset.py --split train --limit 8 --views 250 --out /tmp/packed_tiny
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `--split` | required | `train`, `val` or `test`; reads `<data-dir>/cars_<split>/` (here `cars_val` and `cars_test` are symlinks to `cars_train_val` and `cars_train_test`) |
+| `--split` | required | `train`, `train_val`, `train_test`, `val` or `test`; reads `<data-dir>/cars_<split>/` and writes `<split>_*` |
 | `--data-dir` | project folder | where `cars_<split>/` is |
 | `--out` | `packed/` | where the three files go |
 | `--workers` | number of CPUs | worker processes; `1` runs in the main process |
 | `--limit N` | all | only the first N cars (sorted), for quick runs; recorded in the manifest |
 | `--views N` | detect | additionally fail unless every car has exactly N views |
+| `--src-size N` | 128 | side of the source pngs, a multiple of 64; every png must have exactly this size. `cars_test` needs `--src-size 512` (8 x 8 box average) |
 
 The output does not depend on `--workers`. Files are written under `*.tmp` names and renamed at the end, manifest last: a
 manifest next to the arrays means the run finished, and a crash leaves no half-filled file that looks complete.

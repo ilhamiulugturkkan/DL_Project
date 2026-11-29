@@ -11,7 +11,7 @@ if any test fails. The test functions are plain `test_*` functions with asserts,
 
 | Situation | Run |
 |---|---|
-| I just packed a split and want to know it is right | `tests/equivalence.py <split>` (train, val or test), then `tests/test_pack.py` |
+| I just packed a split and want to know it is right | `tests/equivalence.py <split>` (train, train_val, train_test, val or test), then `tests/test_pack.py` |
 | I changed the loader (`SRNDataset.py`) | `tests/test_loader.py`, `tests/equivalence.py` |
 | I changed the packer (`pack_dataset.py`) | `tests/test_pack.py`, then pack a few cars with `--limit` and run `tests/equivalence.py` on the real pack |
 | I got new or re-downloaded raw data | `tests/test_data.py` |
@@ -71,7 +71,7 @@ view a returned image came from and which view its direction came from, and requ
 | `test_real_dataloader_with_workers` | a DataLoader with 2 workers produces `[B,3,64,64]` batches |
 | `test_real_loader_matches_independent_reread` | the test re-reads all views of a car with its own png and pose parsing, finds which file each returned image came from, and checks the returned directions belong to those same views |
 
-### `tests/test_pack.py`: the packer and `PackedDataset` (22 tests, about 3 s)
+### `tests/test_pack.py`: the packer and `PackedDataset` (24 tests, about 3 s)
 
 ```bash
 python tests/test_pack.py
@@ -96,6 +96,8 @@ Most run on a fake split of random-noise images (noise, unlike flat colours, sho
 | `test_packed_dataset_opens_lazily_and_pickles_small` | the arrays are not opened in `__init__` and do not travel with a pickled dataset |
 | `test_packed_dataset_gives_no_warnings_private_contiguous_copies` | no warnings; returned tensors are contiguous and private copies |
 | `test_packed_dataset_image_layout_matches_noise_images` | height, width and channels are the right way round |
+| `test_larger_source_images_need_src_size_and_are_box_averaged` | a 256 or 512 px image is refused by default, and with `src_size` equals an independent box average; a size that is not a multiple of 64 is refused |
+| `test_src_size_is_recorded_in_the_manifest_and_checked_for_the_whole_split` | the manifest records `source_size`, and a wrong `src_size` stops the run |
 | `test_fixed_pairs_are_valid_and_reproducible` | `pairs_per_car`: right length, distinct pairs of two different views, car after car, same items on every pass whatever the global random state, seed changes them, survives pickling |
 | `test_fixed_pairs_of_a_car_do_not_depend_on_the_other_cars` | a car's pairs are the same with or without the other cars |
 | `test_fixed_pairs_cannot_ask_for_more_pairs_than_exist` | all 20 pairs of 5 views is fine, 21 fails |
@@ -108,7 +110,7 @@ Most run on a fake split of random-noise images (noise, unlike flat colours, sho
 
 ```bash
 python tests/equivalence.py          # train
-python tests/equivalence.py val      # or test
+python tests/equivalence.py train_val      # or train_test, val, test
 ```
 
 Needs the finished `packed/<split>_*` and `cars_<split>/`. For the first car, the last car and 18 seeded random ones:
