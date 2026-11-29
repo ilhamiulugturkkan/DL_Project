@@ -1,5 +1,6 @@
 """Packed arrays vs the original loader: both must describe the same images and directions in the same order.
-Needs packed/train_* (python pack_dataset.py --split train) and cars_train/. Run from anywhere: python tests/equivalence.py"""
+Needs packed/<split>_* (python pack_dataset.py --split <split>) and cars_<split>/.
+Run from anywhere: python tests/equivalence.py [train|val|test]   (default train)"""
 import json
 import random
 import sys
@@ -12,9 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from SRNDataset import DLDataset, PackedDataset
 
 HERE = Path(__file__).resolve().parent.parent
-ROOT = HERE / "cars_train"
+SPLIT = sys.argv[1] if len(sys.argv) > 1 else "train"
+assert SPLIT in ("train", "val", "test"), f"split must be train, val or test, not {SPLIT!r}"
+ROOT = HERE / f"cars_{SPLIT}"
 PACKED = HERE / "packed"
-SPLIT = "train"
 IMG_TOL = 1 / 127.5 + 1e-6   # one 8-bit rounding step in the [-1, 1] range (~0.008)
 DIR_TOL = 1e-6               # both come from the same pose files, so essentially identical
 N_RANDOM_OBJECTS = 18        # plus the first and last object
@@ -72,7 +74,7 @@ def check_pairs(manifest, images, directions, objects, rng):
     for o in objects:
         name = manifest["object_ids"][o]
         idx = names[name]
-        a, b = rng.sample(range(1, n_views - 1), 2)
+        a, b = rng.sample(range(1, n_views - 1), 2)   # needs at least 4 views per car
         for k1, k2 in ((0, n_views - 1), (a, b)):
             saved = ds.views[idx]
             ds.views[idx] = [manifest["view_names"][k1], manifest["view_names"][k2]]   # the draw is then these two, in random order
@@ -129,5 +131,6 @@ if __name__ == "__main__":
             failed += 1
             print("FAIL", fn.__name__)
             print(e)
+    print(f"split: {SPLIT}")
     print(f"largest differences seen: image {OBSERVED['image']:.5f} (allowed {IMG_TOL:.5f}), direction {OBSERVED['direction']:.2e} (allowed {DIR_TOL:.0e})")
     sys.exit(1 if failed else 0)

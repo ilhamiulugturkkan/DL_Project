@@ -11,12 +11,13 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from torch.utils.data import DataLoader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_dataset
 from pack_dataset import pack
-from SRNDataset import PackedDataset
+from SRNDataset import PackedDataset, make_fixed_pairs
 from test_loader import OBJS, VIEWS, DIRS, RADIUS, pose_text, read_image, read_direction
 
 ROOT = Path(__file__).resolve().parent.parent / "cars_train"
@@ -193,6 +194,69 @@ def test_packed_dataset_image_layout_matches_noise_images():
         assert not np.allclose(e1, e3)
         same = lambda got, want: np.allclose(got.numpy(), want, atol=1e-6)
         assert (same(img1, e1) and same(img2, e3)) or (same(img1, e3) and same(img2, e1)), "returned images are not the packed noise images"
+
+def test_fixed_pairs_are_valid_and_reproducible():
+    with fake_split() as (data, _), tempfile.TemporaryDirectory() as out:
+        run(data, Path(out))
+        ds = PackedDataset(out, pairs_per_car=4, seed=7)
+        assert len(ds) == len(OBJS) * 4 and len(PackedDataset(out)) == len(OBJS), "length must be cars x pairs_per_car (None: cars)"
+        for car, name in enumerate(OBJS):
+            mine = [(v1, v2) for c, v1, v2 in ds.pairs if c == car]
+            assert len(mine) == len(set(mine)) == 4, f"{name}: pairs repeat"
+            assert all(v1 != v2 and v1 in VIEWS and v2 in VIEWS for v1, v2 in mine)
+            assert [ds[car * 4 + j][3] for j in range(4)] == [name] * 4, "pairs are not listed car after car"
+        random.seed(1)
+        first = [ds[i][2].tolist() for i in range(len(ds))]
+        random.seed(2)   # the global random state must not matter
+        assert first == [ds[i][2].tolist() for i in range(len(ds))], "items changed between two passes"
+        assert PackedDataset(out, pairs_per_car=4, seed=7).pairs == ds.pairs, "same seed gave different pairs"
+        assert PackedDataset(out, pairs_per_car=4, seed=8).pairs != ds.pairs, "seed has no effect"
+        assert pickle.loads(pickle.dumps(ds)).pairs == ds.pairs
+
+def test_fixed_pairs_of_a_car_do_not_depend_on_the_other_cars():
+    views = [VIEWS, VIEWS]
+    both = make_fixed_pairs(OBJS, views, 5, seed=3)
+    alone = make_fixed_pairs(OBJS[1:], views[1:], 5, seed=3)
+    assert [(v1, v2) for c, v1, v2 in both if c == 1] == [(v1, v2) for c, v1, v2 in alone]
+
+def test_fixed_pairs_cannot_ask_for_more_pairs_than_exist():
+    with fake_split() as (data, _), tempfile.TemporaryDirectory() as out:
+        run(data, Path(out))
+        PackedDataset(out, pairs_per_car=len(VIEWS) * (len(VIEWS) - 1))   # all 20 ordered pairs: fine
+        try:
+            PackedDataset(out, pairs_per_car=len(VIEWS) * (len(VIEWS) - 1) + 1)
+        except AssertionError:
+            return
+        raise AssertionError("asking for more distinct pairs than exist should fail")
+
+def test_fixed_pair_items_are_the_pairs_images_and_directions():
+    # every item must hold the images (noise, so a wrong view is visible) and directions (known) of exactly its pair, source first
+    with fake_split() as (data, noise), tempfile.TemporaryDirectory() as out:
+        run(data, Path(out))
+        ds = PackedDataset(out, pairs_per_car=20)   # every ordered pair of every car
+        assert len({(c, v1, v2) for c, v1, v2 in ds.pairs}) == len(OBJS) * 20
+
+        def expected(name, view):
+            mean = noise[(name, view)].astype(np.float64).reshape(64, 2, 64, 2, 3).mean(axis=(1, 3))
+            return (np.floor(mean + 0.5) / 127.5 - 1).transpose(2, 0, 1)
+
+        for i, (car, v1, v2) in enumerate(ds.pairs):
+            name = OBJS[car]
+            src, tgt, d_pose, obj_id = ds[i]
+            assert obj_id == name
+            assert np.allclose(src.numpy(), expected(name, v1), atol=1e-6), f"item {i}: source is not view {v1} of {name}"
+            assert np.allclose(tgt.numpy(), expected(name, v2), atol=1e-6), f"item {i}: target is not view {v2} of {name}"
+            want = np.concatenate([DIRS[name][VIEWS.index(v1)], DIRS[name][VIEWS.index(v2)]])
+            assert np.allclose(d_pose.numpy(), want, atol=1e-6), f"item {i}: directions are not (source, target)"
+
+def test_fixed_pairs_through_dataloader_workers():
+    with fake_split() as (data, _), tempfile.TemporaryDirectory() as out:
+        run(data, Path(out))
+        ds = PackedDataset(out, pairs_per_car=3, seed=1)
+        def collect(workers):
+            loader = DataLoader(ds, batch_size=2, shuffle=False, num_workers=workers)
+            return [(b[2].tolist(), list(b[3])) for b in loader]
+        assert collect(0) == collect(2), "workers changed the fixed pairs or their order"
 
 def test_packed_dataset_real_pickle_is_small():
     ds = PackedDataset(PACKED)
