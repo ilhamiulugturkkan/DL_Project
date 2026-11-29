@@ -45,12 +45,12 @@ def get_cam_unit_vector(pose_matrix):
 
 
 def load_rgb(png):
-    """png -> [3, 64, 64] float32 in [-1, 1]: composite on white, scale to [-1, 1], 2x2 box average."""
+    """png -> [3, 64, 64] float32 in [-1, 1]: composite on white, scale to [-1, 1], box average down to 64 x 64."""
     im = Image.open(png).convert("RGBA")
     bg = Image.new("RGBA", im.size, (255, 255, 255, 255))   # white background, composited before resizing
     rgb = Image.alpha_composite(bg, im).convert("RGB")
     x = torch.from_numpy(np.asarray(rgb).copy()).permute(2, 0, 1).float() / 127.5 - 1   # [3, 128, 128] in [-1, 1]
-    return F.avg_pool2d(x, kernel_size=2)   # [3, 64, 64]
+    return F.avg_pool2d(x, kernel_size=x.shape[-1] // 64)   # [3, 64, 64]; 2x2 blocks for 128 px sources, 8x8 for 512 px ones
 
 
 def view_names(obj):
