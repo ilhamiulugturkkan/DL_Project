@@ -7,6 +7,9 @@ One index is one object. Each item is a pair of two distinct random views of tha
 d_pose is the source camera's unit direction (xyz) followed by the target camera's unit direction (xyz).
 View 1 is the source, view 2 is the target.
 
+For training the pair is drawn at random on every call. For validation and test, PackedDataset(..., pairs_per_car=N)
+lists N fixed pairs per object once, from a seed, so every run and every DataLoader worker sees the same pairs.
+
     DLDataset       reads the original png / txt files. Slow, kept as the reference.
     PackedDataset   reads the arrays written by pack_dataset.py. Fast, use this for training.
 
@@ -92,10 +95,35 @@ def packed_to_tensor(a):
     return torch.from_numpy(np.ascontiguousarray(a.transpose(2, 0, 1))).float() / 127.5 - 1
 
 
-class PackedDataset(Dataset):
-    """Same items as DLDataset, read from <packed_dir>/<split>_{images,directions}.npy and <split>_manifest.json."""
+def make_fixed_pairs(object_ids, views, pairs_per_car, seed):
+    """[(car index, view name 1, view name 2), ...]: pairs_per_car distinct ordered pairs per car, car after car.
 
-    def __init__(self, packed_dir, split="train"):
+    The pairs of a car depend only on seed, the car's name and its view names, not on the other cars, the order or
+    the machine, so adding or dropping cars does not change the pairs of the others.
+    """
+    pairs = []
+    for idx, (obj_id, names) in enumerate(zip(object_ids, views)):
+        n_possible = len(names) * (len(names) - 1)
+        assert 1 <= pairs_per_car <= n_possible, f"{obj_id}: {pairs_per_car} pairs asked, {n_possible} exist"
+        rng = random.Random(f"{seed}/{obj_id}")   # a str seed is hashed the same way on every machine
+        chosen = []
+        while len(chosen) < pairs_per_car:
+            pair = tuple(rng.sample(names, 2))
+            if pair not in chosen:
+                chosen.append(pair)
+        pairs += [(idx, v1, v2) for v1, v2 in chosen]
+    return pairs
+
+
+class PackedDataset(Dataset):
+    """Same items as DLDataset, read from <packed_dir>/<split>_{images,directions}.npy and <split>_manifest.json.
+
+    pairs_per_car=None (training): one index is one car, and every call draws a new random pair of its views.
+    pairs_per_car=N (validation, test): one index is one fixed pair, N per car, car after car, so len is cars x N.
+    The pairs come from `seed` only (see make_fixed_pairs); `self.pairs` lists them as (car index, view 1, view 2).
+    """
+
+    def __init__(self, packed_dir, split="train", pairs_per_car=None, seed=0):
         packed_dir = Path(packed_dir)
         manifest = json.loads((packed_dir / f"{split}_manifest.json").read_text())
         self.images_file = packed_dir / manifest["images"]["file"]
@@ -111,6 +139,8 @@ class PackedDataset(Dataset):
             self.slots = [{v: k for k, v in enumerate(views)} for views in self.views]
         for obj, views in zip(self.objects, self.views):
             assert len(views) >= 2, f"{obj.name} has {len(views)} views, need 2 to make a pair"
+        self.pairs = None if pairs_per_car is None else make_fixed_pairs(
+            manifest["object_ids"], self.views, pairs_per_car, seed)
         # opened on first use, so every DataLoader worker maps the files itself and shares them through the OS cache
         self._images = self._directions = None
 
@@ -121,16 +151,18 @@ class PackedDataset(Dataset):
         return state
 
     def __len__(self):
-        return len(self.objects)
+        return len(self.objects) if self.pairs is None else len(self.pairs)
 
     def __getitem__(self, idx):
         if self._images is None:
             self._images = np.load(self.images_file, mmap_mode="r")
             self._directions = np.load(self.directions_file, mmap_mode="r")
 
-        # Random pair: fine for training. Validation and test need fixed pairs.
-        # Same call as DLDataset, so the same seed gives the same two views in both.
-        v1, v2 = random.sample(self.views[idx], 2)
+        if self.pairs is None:
+            # Random pair, for training. Same call as DLDataset, so the same seed gives the same two views in both.
+            v1, v2 = random.sample(self.views[idx], 2)
+        else:
+            idx, v1, v2 = self.pairs[idx]   # fixed pair, for validation and test
         k1, k2 = self.slots[idx][v1], self.slots[idx][v2]
 
         img1 = packed_to_tensor(self._images[idx, k1])
