@@ -121,13 +121,35 @@ the code they check:
 Tests use **a sample of cars**, not the whole dataset, except `tests/test_data.py`, which is the one deliberate full scan of
 the raw poses.
 
+## 10. Validation and test: the splits, and fixed pairs
+
+What the two new splits turned out to be (measured on the packed arrays):
+
+- `cars_train_val` and `cars_train_test` hold **the same 2,151 cars as `cars_train`**, so the split is by view, not by car. Val has **10 views per car**, test has **251**. Their camera directions match none of train's for the same car (nearest is 0.005 away), so they are new views, but of cars the model has trained on. Results on them measure novel *views*, not novel *cars*; do not describe them as generalisation to unseen objects.
+- **Camera layouts differ by split** (measured): test uses one layout of 251 directions for every car, so view `k` is the same camera in every car and a protocol such as "source view 0, target every other view" is well defined. Val draws different views for each car. Train has 2 layouts shared by 1,246 and 904 cars.
+- The same broken car is in both and is excluded by the same list. Both packed to 2,150 cars.
+- The folders are not named `cars_<split>`, which is what the packer reads, so `cars_val` and `cars_test` are symlinks to them (git-ignored). Nothing was renamed or copied.
+
+Evaluation needs the same pairs every run, or two runs (or two models) are compared on different questions. So:
+
+| Decision | Reason |
+|---|---|
+| `PackedDataset(..., pairs_per_car=N, seed=0)` lists **N fixed pairs per car** up front; `None` keeps the random draw for training | one class, and training behaviour is unchanged |
+| With `pairs_per_car` set, **one index is one pair**, so `len` is cars x N and a DataLoader covers every pair exactly once with `shuffle=False` | an evaluation pass is then a plain loop |
+| The pairs of a car come from `random.Random(f"{seed}/{car name}")` only (`make_fixed_pairs`) | they do not depend on the other cars, the order, the global random state, the number of workers or the machine |
+| Pairs are distinct ordered pairs of two different views; asking for more than exist fails | no repeated question counts twice |
+| The item stays `(src_img, tgt_img, d_pose, obj_id)`, source first | the same code consumes train, val and test items |
+
+The default for how many pairs to use is **not decided here**: val has 90 ordered pairs per car and test 62,750, so `N` is
+the caller's choice (for example 1 pair per car for a quick validation loss, more for the final test numbers).
+
 ## What is still open
 
-- **Fixed validation and test pairs.** The random draw in `__getitem__` is for training only.
-- **`cars_val` and `cars_test` have not been packed here.** `pack_dataset.py --split val` and `--split test` are written and tested on fake data, but they have not been run on those splits.
+- **How many fixed pairs, and which test protocol.** `pairs_per_car` is there (decision 10), but the number of pairs per car, and whether the test should instead be one fixed source view against every other view, is a choice for the evaluation code, not made here.
+- **The val and test cars are the train cars.** See decision 10; unseen-car evaluation would need a different split.
 - **The cost against the training step is unknown.** `tools/time_save_test.py --step-time <seconds>` prints whether the loader delivers a batch faster than the step consumes it. At 4 workers the new loader needs 3.6 ms per batch of 32 and the old one 10.5 ms, so the loader is the bottleneck only if a step takes less than that.
 - **Cold or shared file systems are not measured.** The timings are on a local SSD with the files already cached; the old loader should lose more on a cold network file system.
-- **Possibly shared camera layout.** In the first 50 cars, 30 had views near the south pole but none near the north pole, and two different cars drew the identical direction in the grid. That suggests the 250 camera positions are shared between cars. It was not verified.
+- **Camera layout is shared between cars (measured on the packed directions).** Train has only **2 distinct layouts**: 1,246 cars use one and 904 the other, identical view for view. Test has **one layout** (the same 251 directions for all 2,150 cars). Val has a different set of 10 for every car. So in train the 250 cameras repeat across cars, and in test "view k" is the same camera for every car.
 
 ## Appendix: original working notes (kept as written)
 

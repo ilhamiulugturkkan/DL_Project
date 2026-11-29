@@ -28,8 +28,9 @@ The dataset has 2,150 cars with 250 views each (a 2,151st car is excluded, see [
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 2. put the raw data next to this file as cars_train/ (cars_val/, cars_test/ if you have them), then build the arrays once
+# 2. put the raw data next to this file as cars_train/ (cars_val/, cars_test/ for the other splits), then build the arrays once
 .venv/bin/python pack_dataset.py --split train          # -> packed/train_{images,directions}.npy + train_manifest.json
+.venv/bin/python pack_dataset.py --split val            # and --split test
 
 # 3. check that it worked (about 1 minute)
 .venv/bin/python tests/test_pack.py
@@ -47,6 +48,13 @@ ds = PackedDataset("packed", split="train")
 loader = DataLoader(ds, batch_size=32, shuffle=True, num_workers=4, persistent_workers=True)
 for src_img, tgt_img, d_pose, obj_id in loader:
     ...
+```
+
+For validation and test, ask for fixed pairs so every run sees the same ones:
+
+```python
+val = PackedDataset("packed", split="val", pairs_per_car=1, seed=0)
+val_loader = DataLoader(val, batch_size=32, shuffle=False, num_workers=4)
 ```
 
 Run Python from the project root (or put it on `PYTHONPATH`) so that `import SRNDataset` works.
@@ -112,7 +120,7 @@ The full list with reasons is in [docs/DECISIONS.md](docs/DECISIONS.md). In shor
 
 ## Results
 
-- All 35 tests pass (the 10 loader tests run once per loader, so 45 results in total).
+- All 40 tests pass (the 10 loader tests run once per loader, so 50 results in total). All three splits are packed and `tests/equivalence.py` passes on each.
 - Packed images differ from the original loader's by at most 0.00392 (half a grey level; the allowed limit is 0.00784). Directions are identical.
 - Time per batch of 32, 256-car subset, this machine (10 cores, local SSD, files already in the OS cache):
 
@@ -130,6 +138,7 @@ The full list with reasons is in [docs/DECISIONS.md](docs/DECISIONS.md). In shor
 ## Known issues
 
 - **Car `4cce557de0c31a0e70a43c2d978e502e` is broken**: 250 poses but only 142 rgb files. It is listed in `EXCLUDED_OBJECTS` in `SRNDataset.py`, and the packer and tests skip it by that list. It is the only such car of 2,151.
-- **Validation and test pairs are still random.** `__getitem__` draws a new pair on every call, which is right for training only. Evaluation needs fixed pairs.
+- **Validation and test have the same cars as train**, with different views (val 10 per car, test 251). They measure novel views, not novel cars.
+- **Validation and test need `pairs_per_car`.** Without it `PackedDataset` draws a new random pair on every call, which is right for training only. Use `PackedDataset("packed", split="val", pairs_per_car=N)` for fixed pairs.
 - **The `alpha` channel is 255 everywhere**, so the images are effectively RGB with a white background already baked in. Compositing on white changes nothing on this data; it is kept (and checked) so the pipeline would still be correct if that ever changed.
 - Other open points are listed at the end of [docs/DECISIONS.md](docs/DECISIONS.md).

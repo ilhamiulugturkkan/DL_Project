@@ -37,7 +37,9 @@ packed/
   train_manifest.json     what is in the two arrays, and how they were made
 ```
 
-(`val_*` and `test_*` the same way.) Slot `[o, v]` is car `object_ids[o]`, view `view_names[v]`, in both arrays. Cars are in
+(`val_*` and `test_*` the same way: val is 2,150 cars x 10 views, 264 MB of images; test is 2,150 cars x 251 views, 6.6 GB.
+They hold the same cars as train, with different views; see [DECISIONS.md, section 10](DECISIONS.md#10-validation-and-test-the-splits-and-fixed-pairs).)
+Slot `[o, v]` is car `object_ids[o]`, view `view_names[v]`, in both arrays. Cars are in
 sorted folder-name order and views in sorted file-name order. For the train split: 2,150 cars x 250 views, 6.6 GB of images.
 
 Read them directly:
@@ -104,6 +106,18 @@ float32 images in `[-1, 1]`, `d_pose` = source direction then target direction, 
 Both keep a `views` list per car and draw a pair with `random.sample(views, 2)`, so the same `random.seed` gives the same
 pair in both (up to the 8-bit rounding of the images).
 
+### Fixed pairs for validation and test
+
+```python
+ds = PackedDataset("packed", split="val", pairs_per_car=1, seed=0)      # len(ds) = cars x 1
+loader = DataLoader(ds, batch_size=32, shuffle=False, num_workers=4)    # the same pairs, in the same order, every run
+```
+
+`pairs_per_car=None` (the default) is the training behaviour above. With a number, the dataset lists that many distinct
+ordered pairs per car once, from `seed` and the car's name only, and index `i` is pair `i`, car after car. `ds.pairs` is the
+list `(car index, source view name, target view name)`; the item is the same four values as in training. Use the same
+`seed` to compare runs.
+
 `PackedDataset` opens the arrays on first use, so it can be handed to DataLoader workers cheaply (see
 [DECISIONS.md, section 8](DECISIONS.md#8-how-the-packed-data-is-loaded-packeddataset)).
 
@@ -112,12 +126,13 @@ pair in both (up to the 8-bit rounding of the images).
 ```bash
 python pack_dataset.py --split train                          # cars_train/ -> packed/train_*
 python pack_dataset.py --split val --out /scratch/packed --workers 16
+python pack_dataset.py --split test                           # 6.6 GB of images, about 1.5 minutes on 10 cores
 python pack_dataset.py --split train --limit 8 --views 250 --out /tmp/packed_tiny
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `--split` | required | `train`, `val` or `test`; reads `<data-dir>/cars_<split>/` |
+| `--split` | required | `train`, `val` or `test`; reads `<data-dir>/cars_<split>/` (here `cars_val` and `cars_test` are symlinks to `cars_train_val` and `cars_train_test`) |
 | `--data-dir` | project folder | where `cars_<split>/` is |
 | `--out` | `packed/` | where the three files go |
 | `--workers` | number of CPUs | worker processes; `1` runs in the main process |

@@ -11,7 +11,7 @@ if any test fails. The test functions are plain `test_*` functions with asserts,
 
 | Situation | Run |
 |---|---|
-| I just packed a split and want to know it is right | `tests/equivalence.py`, then `tests/test_pack.py` |
+| I just packed a split and want to know it is right | `tests/equivalence.py <split>` (train, val or test), then `tests/test_pack.py` |
 | I changed the loader (`SRNDataset.py`) | `tests/test_loader.py`, `tests/equivalence.py` |
 | I changed the packer (`pack_dataset.py`) | `tests/test_pack.py`, then pack a few cars with `--limit` and run `tests/equivalence.py` on the real pack |
 | I got new or re-downloaded raw data | `tests/test_data.py` |
@@ -71,7 +71,7 @@ view a returned image came from and which view its direction came from, and requ
 | `test_real_dataloader_with_workers` | a DataLoader with 2 workers produces `[B,3,64,64]` batches |
 | `test_real_loader_matches_independent_reread` | the test re-reads all views of a car with its own png and pose parsing, finds which file each returned image came from, and checks the returned directions belong to those same views |
 
-### `tests/test_pack.py`: the packer and `PackedDataset` (17 tests, about 3 s)
+### `tests/test_pack.py`: the packer and `PackedDataset` (22 tests, about 3 s)
 
 ```bash
 python tests/test_pack.py
@@ -96,16 +96,22 @@ Most run on a fake split of random-noise images (noise, unlike flat colours, sho
 | `test_packed_dataset_opens_lazily_and_pickles_small` | the arrays are not opened in `__init__` and do not travel with a pickled dataset |
 | `test_packed_dataset_gives_no_warnings_private_contiguous_copies` | no warnings; returned tensors are contiguous and private copies |
 | `test_packed_dataset_image_layout_matches_noise_images` | height, width and channels are the right way round |
+| `test_fixed_pairs_are_valid_and_reproducible` | `pairs_per_car`: right length, distinct pairs of two different views, car after car, same items on every pass whatever the global random state, seed changes them, survives pickling |
+| `test_fixed_pairs_of_a_car_do_not_depend_on_the_other_cars` | a car's pairs are the same with or without the other cars |
+| `test_fixed_pairs_cannot_ask_for_more_pairs_than_exist` | all 20 pairs of 5 views is fine, 21 fails |
+| `test_fixed_pair_items_are_the_pairs_images_and_directions` | for every ordered pair of the fake split, the item holds the noise images and known directions of exactly that pair, source first |
+| `test_fixed_pairs_through_dataloader_workers` | 0 and 2 workers give the same fixed pairs in the same order |
 | `test_packed_dataset_real_pickle_is_small` | the same pickle check on the real packed data |
 | `test_real_objects_match_loader_and_independent_reread` | 3 real cars packed and compared with an independent re-read of the original files |
 
 ### `tests/equivalence.py`: packed data and the original loader describe the same thing (4 tests, about 5 s)
 
 ```bash
-python tests/equivalence.py
+python tests/equivalence.py          # train
+python tests/equivalence.py val      # or test
 ```
 
-Needs the finished `packed/train_*` and `cars_train/`. For the first car, the last car and 18 seeded random ones:
+Needs the finished `packed/<split>_*` and `cars_<split>/`. For the first car, the last car and 18 seeded random ones:
 
 | Test | Proves |
 |---|---|
