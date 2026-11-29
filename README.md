@@ -28,9 +28,11 @@ The dataset has 2,150 cars with 250 views each (a 2,151st car is excluded, see [
 python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 2. put the raw data next to this file as cars_train/ (cars_val/, cars_test/ for the other splits), then build the arrays once
+# 2. put the raw data next to this file as cars_train/ (cars_train_val/, cars_train_test/ and later cars_val/, cars_test/ for the other splits), then build the arrays once
 .venv/bin/python pack_dataset.py --split train          # -> packed/train_{images,directions}.npy + train_manifest.json
-.venv/bin/python pack_dataset.py --split val            # and --split test
+.venv/bin/python pack_dataset.py --split train_val      # and --split train_test (more views of the train cars)
+.venv/bin/python pack_dataset.py --split val            # unseen cars, 128 px
+.venv/bin/python pack_dataset.py --split test --src-size 512    # unseen cars, 512 px images
 
 # 3. check that it worked (about 1 minute)
 .venv/bin/python tests/test_pack.py
@@ -50,10 +52,10 @@ for src_img, tgt_img, d_pose, obj_id in loader:
     ...
 ```
 
-For validation and test, ask for fixed pairs so every run sees the same ones:
+For evaluation, ask for fixed pairs so every run sees the same ones:
 
 ```python
-val = PackedDataset("packed", split="val", pairs_per_car=1, seed=0)
+val = PackedDataset("packed", split="train_val", pairs_per_car=1, seed=0)
 val_loader = DataLoader(val, batch_size=32, shuffle=False, num_workers=4)
 ```
 
@@ -63,7 +65,7 @@ Run Python from the project root (or put it on `PYTHONPATH`) so that `import SRN
 
 | I want to ... | Run | Time |
 |---|---|---|
-| build the packed arrays for a split | `python pack_dataset.py --split train` (or `val`, `test`) | minutes, needs about 7 GB free for train |
+| build the packed arrays for a split | `python pack_dataset.py --split train` (or `train_val`, `train_test`, and later `val`, `test`) | minutes, needs about 7 GB free for train |
 | try the packer on a few cars first | `python pack_dataset.py --split train --limit 8 --views 250 --out /tmp/packed_tiny` | seconds |
 | see that a batch loads, and its shape and range | `python tools/smoke_batch.py --packed packed` | seconds |
 | check that the packed arrays agree with the original files | `python tests/equivalence.py` | 5 s |
@@ -120,7 +122,7 @@ The full list with reasons is in [docs/DECISIONS.md](docs/DECISIONS.md). In shor
 
 ## Results
 
-- All 40 tests pass (the 10 loader tests run once per loader, so 50 results in total). All three splits are packed and `tests/equivalence.py` passes on each.
+- All 42 tests pass (the 10 loader tests run once per loader, so 52 results in total). All five splits are packed and `tests/equivalence.py` passes on each.
 - Packed images differ from the original loader's by at most 0.00392 (half a grey level; the allowed limit is 0.00784). Directions are identical.
 - Time per batch of 32, 256-car subset, this machine (10 cores, local SSD, files already in the OS cache):
 
@@ -138,7 +140,7 @@ The full list with reasons is in [docs/DECISIONS.md](docs/DECISIONS.md). In shor
 ## Known issues
 
 - **Car `4cce557de0c31a0e70a43c2d978e502e` is broken**: 250 poses but only 142 rgb files. It is listed in `EXCLUDED_OBJECTS` in `SRNDataset.py`, and the packer and tests skip it by that list. It is the only such car of 2,151.
-- **Validation and test have the same cars as train**, with different views (val 10 per car, test 251). They measure novel views, not novel cars.
-- **Validation and test need `pairs_per_car`.** Without it `PackedDataset` draws a new random pair on every call, which is right for training only. Use `PackedDataset("packed", split="val", pairs_per_car=N)` for fixed pairs.
+- **`train_val` and `train_test` are the train cars**, with different views (10 and 251 per car). They measure novel views, not novel cars. The real `val` (352 cars) and `test` (704 cars) are unseen cars with no overlap with train. `test` images are 512 px and pack with `--src-size 512`.
+- **Evaluation splits need `pairs_per_car`.** Without it `PackedDataset` draws a new random pair on every call, which is right for training only. Use `PackedDataset("packed", split="train_val", pairs_per_car=N)` for fixed pairs.
 - **The `alpha` channel is 255 everywhere**, so the images are effectively RGB with a white background already baked in. Compositing on white changes nothing on this data; it is kept (and checked) so the pipeline would still be correct if that ever changed.
 - Other open points are listed at the end of [docs/DECISIONS.md](docs/DECISIONS.md).
