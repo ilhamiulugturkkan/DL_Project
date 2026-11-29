@@ -195,6 +195,41 @@ def test_packed_dataset_image_layout_matches_noise_images():
         same = lambda got, want: np.allclose(got.numpy(), want, atol=1e-6)
         assert (same(img1, e1) and same(img2, e3)) or (same(img1, e3) and same(img2, e1)), "returned images are not the packed noise images"
 
+def test_larger_source_images_need_src_size_and_are_box_averaged():
+    # cars_test is 512 px: pack_image must refuse it by default, and with src_size give the independent (sum + f*f/2) // (f*f) result
+    rng = np.random.default_rng(5)
+    with tempfile.TemporaryDirectory() as tmp:
+        for size in (128, 256, 512):
+            arr = rng.integers(0, 256, (size, size, 4), dtype=np.uint8)
+            arr[..., 3] = 255
+            png = Path(tmp) / f"{size}.png"
+            Image.fromarray(arr, "RGBA").save(png)
+            if size != 128:
+                try:
+                    pack_dataset.pack_image(png)
+                except ValueError as e:
+                    assert "size" in str(e) and "--src-size" in str(e)
+                else:
+                    raise AssertionError(f"a {size} px image was accepted without src_size")
+            f = size // 64
+            want = np.floor(arr[..., :3].astype(np.float64).reshape(64, f, 64, f, 3).mean(axis=(1, 3)) + 0.5).astype(np.uint8)
+            got = pack_dataset.pack_image(png, size)
+            assert got.shape == (64, 64, 3) and got.dtype == np.uint8
+            assert (got == want).all(), f"{size} px: {int((got != want).sum())} values differ from the independent box average"
+        try:
+            pack_dataset.pack_image(Path(tmp) / "512.png", 500)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a source size that is not a multiple of 64 was accepted")
+
+def test_src_size_is_recorded_in_the_manifest_and_checked_for_the_whole_split():
+    with fake_split() as (data, _), tempfile.TemporaryDirectory() as out:
+        files = run(data, Path(out))
+        manifest = json.loads(files["manifest"].read_text())
+        assert manifest["source_size"] == 128 and manifest["resize"].startswith("2x2 box average")
+        expect_failure(data, "size", "--src-size", src_size=256)   # every png is 128, so asking for 256 stops the run
+
 def test_fixed_pairs_are_valid_and_reproducible():
     with fake_split() as (data, _), tempfile.TemporaryDirectory() as out:
         run(data, Path(out))

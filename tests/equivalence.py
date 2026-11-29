@@ -1,6 +1,6 @@
 """Packed arrays vs the original loader: both must describe the same images and directions in the same order.
 Needs packed/<split>_* (python pack_dataset.py --split <split>) and cars_<split>/.
-Run from anywhere: python tests/equivalence.py [train|val|test]   (default train)"""
+Run from anywhere: python tests/equivalence.py [train|train_val|train_test|val|test]   (default train)"""
 import json
 import random
 import sys
@@ -14,7 +14,7 @@ from SRNDataset import DLDataset, PackedDataset
 
 HERE = Path(__file__).resolve().parent.parent
 SPLIT = sys.argv[1] if len(sys.argv) > 1 else "train"
-assert SPLIT in ("train", "val", "test"), f"split must be train, val or test, not {SPLIT!r}"
+assert SPLIT in ("train", "train_val", "train_test", "val", "test"), f"unknown split {SPLIT!r}"
 ROOT = HERE / f"cars_{SPLIT}"
 PACKED = HERE / "packed"
 IMG_TOL = 1 / 127.5 + 1e-6   # one 8-bit rounding step in the [-1, 1] range (~0.008)
