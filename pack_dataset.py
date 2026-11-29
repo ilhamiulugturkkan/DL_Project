@@ -1,4 +1,4 @@
-"""Pack one split (cars_train / cars_val / cars_test) into a few big arrays. See docs/DATA.md.
+"""Pack one split (cars_train / cars_train_val / cars_train_test / cars_val / cars_test) into a few big arrays. See docs/DATA.md.
 
     python pack_dataset.py --split train --out packed
 
@@ -24,23 +24,27 @@ BACKGROUND = (255, 255, 255)
 RADIUS = 1.3
 RADIUS_TOL = 1e-5      # measured spread over the train split is ~6e-7 (float32 poses)
 UNIT_TOL = 1e-6
-RESIZE = "2x2 box average of the 0-255 values after compositing, rounded half up to uint8"
+SPLITS = ["train", "train_val", "train_test", "val", "test"]   # train_val, train_test: other views of the train cars
+def resize_text(src_size):
+    f = src_size // OUT_SIZE
+    return f"{f}x{f} box average of the 0-255 values after compositing, rounded half up to uint8"
 
 def check(condition, message):
     # not assert, so the checks survive python -O
     if not condition:
         raise ValueError(message)
 
-def pack_image(png):
+def pack_image(png, src_size=SRC_SIZE):
     im = Image.open(png)
     check(im.mode == "RGBA", f"{png.name}: mode {im.mode}, expected RGBA")
-    check(im.size == (SRC_SIZE, SRC_SIZE), f"{png.name}: size {im.size}, expected {(SRC_SIZE, SRC_SIZE)}")
+    check(im.size == (src_size, src_size), f"{png.name}: size {im.size}, expected {(src_size, src_size)} (see --src-size)")
     alpha = np.asarray(im)[..., 3]
     check(alpha.min() == 255, f"{png.name}: alpha goes down to {alpha.min()}, expected 255 everywhere")
     bg = Image.new("RGBA", im.size, BACKGROUND + (255,))
     rgb = np.asarray(Image.alpha_composite(bg, im).convert("RGB"))
-    block_sum = rgb.astype(np.uint16).reshape(OUT_SIZE, 2, OUT_SIZE, 2, 3).sum(axis=(1, 3))
-    return ((block_sum + 2) >> 2).astype(np.uint8)   # (sum / 4) rounded half up, in integers
+    f = src_size // OUT_SIZE   # 2 for 128 px sources, 8 for 512 px ones
+    block_sum = rgb.astype(np.uint32).reshape(OUT_SIZE, f, OUT_SIZE, f, 3).sum(axis=(1, 3))
+    return ((block_sum + f * f // 2) // (f * f)).astype(np.uint8)   # (sum / f^2) rounded half up, in integers
 
 def pack_direction(txt):
     pose = txt_to_matrix(txt)
@@ -53,13 +57,13 @@ def pack_direction(txt):
 
 def process_object(task):
     # runs in a worker: decodes every view of one object and returns it with its slot
-    index, obj, views = task
+    index, obj, views, src_size = task
     images = np.empty((len(views), OUT_SIZE, OUT_SIZE, 3), dtype=np.uint8)
     directions = np.empty((len(views), 3), dtype=np.float32)
     view = None
     try:
         for k, view in enumerate(views):
-            images[k] = pack_image(obj / "rgb" / f"{view}.png")
+            images[k] = pack_image(obj / "rgb" / f"{view}.png", src_size)
             directions[k] = pack_direction(obj / "pose" / f"{view}.txt")
     except Exception as e:
         raise RuntimeError(f"object {obj.name}, view {view}: {type(e).__name__}: {e}") from None
@@ -78,7 +82,7 @@ def list_views(root, limit):
         views.append(pose_names)
     return objects, views
 
-def write_manifest(path, root, split, objects, views, n_views, excluded_present, limit):
+def write_manifest(path, root, split, objects, views, n_views, excluded_present, limit, src_size):
     shared = all(v == views[0] for v in views)
     manifest = {
         "split": split,
@@ -90,7 +94,8 @@ def write_manifest(path, root, split, objects, views, n_views, excluded_present,
         "n_images": len(objects) * n_views,
         "images": {"file": f"{split}_images.npy", "shape": [len(objects), n_views, OUT_SIZE, OUT_SIZE, 3], "dtype": "uint8"},
         "directions": {"file": f"{split}_directions.npy", "shape": [len(objects), n_views, 3], "dtype": "float32"},
-        "resize": RESIZE,
+        "source_size": src_size,
+        "resize": resize_text(src_size),
         "background": list(BACKGROUND),
         "radius": RADIUS,
         "radius_tolerance": RADIUS_TOL,
@@ -104,8 +109,9 @@ def write_manifest(path, root, split, objects, views, n_views, excluded_present,
         manifest["view_names_per_object"] = {obj.name: v for obj, v in zip(objects, views)}
     path.write_text(json.dumps(manifest, indent=1) + "\n")
 
-def pack(root, out, split, workers=1, limit=None, expect_views=None):
+def pack(root, out, split, workers=1, limit=None, expect_views=None, src_size=SRC_SIZE):
     root, out = Path(root), Path(out)
+    check(src_size % OUT_SIZE == 0 and src_size >= OUT_SIZE, f"source size {src_size} is not a multiple of {OUT_SIZE}")
     objects, views = list_views(root, limit)
     n_views = len(views[0])
     for obj, v in zip(objects, views):
@@ -124,7 +130,7 @@ def pack(root, out, split, workers=1, limit=None, expect_views=None):
         directions = np.zeros((len(objects), n_views, 3), dtype=np.float32)
         filled = np.zeros(len(objects), dtype=bool)
 
-        tasks = [(i, obj, v) for i, (obj, v) in enumerate(zip(objects, views))]
+        tasks = [(i, obj, v, src_size) for i, (obj, v) in enumerate(zip(objects, views))]
         if workers > 1:
             with multiprocessing.get_context("spawn").Pool(workers) as pool:
                 results = pool.imap_unordered(process_object, tasks)
@@ -139,7 +145,7 @@ def pack(root, out, split, workers=1, limit=None, expect_views=None):
         del images
         with open(tmp["directions"], "wb") as f:
             np.save(f, directions)
-        write_manifest(tmp["manifest"], root, split, objects, views, n_views, excluded_present, limit)
+        write_manifest(tmp["manifest"], root, split, objects, views, n_views, excluded_present, limit, src_size)
         # rename at the very end, manifest last: a manifest next to the arrays means the run finished
         os.replace(tmp["images"], final["images"])
         os.replace(tmp["directions"], final["directions"])
@@ -153,14 +159,15 @@ def pack(root, out, split, workers=1, limit=None, expect_views=None):
 if __name__ == "__main__":
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser()
-    parser.add_argument("--split", required=True, choices=["train", "val", "test"])
+    parser.add_argument("--split", required=True, choices=SPLITS, help="reads <data-dir>/cars_<split>/, writes <out>/<split>_*")
     parser.add_argument("--data-dir", default=str(here), help="folder holding cars_<split>/")
     parser.add_argument("--out", default=str(here / "packed"))
     parser.add_argument("--workers", type=int, default=os.cpu_count())
     parser.add_argument("--limit", type=int, default=None, help="only the first N objects (sorted), for quick runs")
+    parser.add_argument("--src-size", type=int, default=SRC_SIZE, help="side of the source pngs, a multiple of 64 (cars_test is 512); every png must have exactly this size")
     parser.add_argument("--views", type=int, default=None, help="fail unless every object has exactly this many views")
     args = parser.parse_args()
 
-    files = pack(Path(args.data_dir) / f"cars_{args.split}", args.out, args.split, args.workers, args.limit, args.views)
+    files = pack(Path(args.data_dir) / f"cars_{args.split}", args.out, args.split, args.workers, args.limit, args.views, args.src_size)
     for name, path in files.items():
         print(f"{name}: {path} ({path.stat().st_size / 1e6:.1f} MB)")
